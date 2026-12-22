@@ -1,43 +1,19 @@
-import path from "node:path";
-import { unlink } from "node:fs/promises";
-import type { GrantStore , SignedGrant } from "@huglo/module-sdk";
-import { GRANTS_DIR } from "../config.js";
-import { SignedGrantSchema } from "../lib/store-schemas.js";
-import {
-  clearJsonDir,
-  ensureDir,
-  isEnoent,
-  listJsonIds,
-  readJsonFile,
-  writeJsonFile,
-} from "../lib/file-store-utils.js";
+import type { GrantStore, SignedGrant } from "@huglo/module-sdk";
+import { Prisma, type PrismaClient } from "../generated/prisma/client.js";
+import { readGrant, upsertGrant } from "../db/records.js";
 
-/* =============================================================================
- * Grant storage allows to store and retrieve grants.
- * It implements the GrantStore interface.
- *
- * Grant is a cryptographically verifiable authorization of a user.
- * User can authorize modules to use other modules on their behalf.
- * For more information, see the Huglo documentation:
- * https://github.com/huglo-com/module-sdk/blob/main/docs/ai/HUGLO_SPECIFICATION.md
- *
- * In this example, we store the grants in a JSON file per grantId.
- * ============================================================================= */
+/** Hold the grant tuple lock across a concurrent replica write. */
+const GRANT_TUPLE_LOCK_TIMEOUT_MS = 15_000;
 
-export class FileGrantStore implements GrantStore {
-  private readonly dataDir: string;
+export class PostgresGrantStore implements GrantStore {
+  private readonly prisma: PrismaClient;
 
-  constructor(dataDir: string) {
-    this.dataDir = dataDir;
-  }
-
-  private grantPath(grantId: string): string {
-    return path.join(this.dataDir, `${grantId}.json`);
+  constructor(prisma: PrismaClient) {
+    this.prisma = prisma;
   }
 
   async save(grant: SignedGrant): Promise<void> {
-    await ensureDir(this.dataDir);
-    await writeJsonFile(this.grantPath(grant.grant.grant_id), grant);
+    await upsertGrant(this.prisma, grant);
   }
 
   async find(key: {
@@ -46,55 +22,67 @@ export class FileGrantStore implements GrantStore {
     scope: string;
     requester: string;
   }): Promise<SignedGrant | null> {
-    for (const id of await listJsonIds(this.dataDir)) {
-      const grant = await readJsonFile(this.grantPath(id), SignedGrantSchema);
-      if (!grant) {
-        continue;
-      }
-      const g = grant.grant;
-      if (
-        g.subject === key.subject &&
-        g.holder === key.holder &&
-        g.scope === key.scope &&
-        g.requester === key.requester
-      ) {
-        return grant;
-      }
-    }
-    return null;
+    const row = await this.prisma.grant.findUnique({
+      where: { subject_holder_scope_requester: key },
+    });
+    if (row === null) return null;
+    return readGrant(row.signed);
   }
 
   async list(filter: { subject?: string } = {}): Promise<SignedGrant[]> {
-    const grants: SignedGrant[] = [];
-    for (const id of await listJsonIds(this.dataDir)) {
-      const grant = await readJsonFile(this.grantPath(id), SignedGrantSchema);
-      if (!grant) {
-        continue;
-      }
-      if (
-        filter.subject === undefined ||
-        grant.grant.subject === filter.subject
-      ) {
-        grants.push(grant);
-      }
-    }
-    return grants;
+    const rows = await this.prisma.grant.findMany({
+      where: filter.subject === undefined ? {} : { subject: filter.subject },
+      orderBy: [{ issuedAt: "asc" }, { grantId: "asc" }],
+    });
+    return rows.map((row) => readGrant(row.signed));
   }
 
   async delete(grantId: string): Promise<void> {
-    try {
-      await unlink(this.grantPath(grantId));
-    } catch (error) {
-      if (!isEnoent(error)) {
-        throw error;
-      }
-    }
+    await this.prisma.grant.deleteMany({ where: { grantId } });
   }
 
-  /** Clear all stored grants (for tests). */
-  async clear(): Promise<void> {
-    await clearJsonDir(this.dataDir);
+  /**
+   * Lock the grant tuple, then run `fn` against a store bound to that transaction.
+   * Concurrent replicas wait here and re-read the row after the lock is acquired.
+   */
+  async withTupleLock<T>(
+    key: {
+      subject: string;
+      holder: string;
+      scope: string;
+      requester: string;
+    },
+    fn: (lockedStore: GrantStore) => Promise<T>,
+  ): Promise<T> {
+    return this.prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw(
+          Prisma.sql`
+            SELECT grant_id
+            FROM grants
+            WHERE subject = ${key.subject}
+              AND holder = ${key.holder}
+              AND scope = ${key.scope}
+              AND requester = ${key.requester}
+            FOR UPDATE
+          `,
+        );
+        const lockedStore: GrantStore = {
+          save: (grant) => upsertGrant(tx, grant),
+          find: async (lookup) => {
+            const row = await tx.grant.findUnique({
+              where: { subject_holder_scope_requester: lookup },
+            });
+            if (row === null) return null;
+            return readGrant(row.signed);
+          },
+          delete: async (grantId) => {
+            await tx.grant.deleteMany({ where: { grantId } });
+          },
+        };
+        return fn(lockedStore);
+      },
+      { timeout: GRANT_TUPLE_LOCK_TIMEOUT_MS },
+    );
   }
 }
-
-export const grantStore = new FileGrantStore(GRANTS_DIR);

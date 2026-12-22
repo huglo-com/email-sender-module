@@ -1,0 +1,36 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Config {
+  instanceId       String   @id @map("instance_id")
+  subject          String
+  directorySubject String   @map("directory_subject")
+  configValues     Json     @map("config_values")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([subject])
+  @@map("configs")
+}
+
+model Grant {
+  subject   String
+  holder    String
+  scope     String
+  requester String
+  grantId   String   @unique @map("grant_id")
+  issuedAt  DateTime @map("issued_at") @db.Timestamptz(3)
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(3)
+  signed    Json
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@id([subject, holder, scope, requester])
+  @@index([requester, subject])
+  @@map("grants")
+}

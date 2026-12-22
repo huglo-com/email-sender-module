@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { fileType, type ModuleManifest } from "@huglo/module-sdk";
-import { configStore } from "../src/services/config-store.js";
 import {
   createTestHarness,
   TEST_SMTP,
@@ -61,14 +60,14 @@ describe("email:send integration", () => {
     harness = await createTestHarness();
   });
 
-  afterAll(() => {
-    harness.cleanup();
+  afterAll(async () => {
+    await harness.cleanup();
   });
 
   beforeEach(async () => {
     sentMails.length = 0;
-    await configStore.clear();
-    await configStore.set({
+    await harness.configStore.delete("smtp-instance-1");
+    await harness.configStore.set({
       instanceId: "smtp-instance-1",
       subject: TEST_SUBJECT,
       directorySubject: TEST_SUBJECT,

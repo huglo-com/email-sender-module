@@ -1,10 +1,9 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtemp, rm, readFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { signObject, generateKeyPair } from "@huglo/module-sdk";
 import type { SignedGrant } from "@huglo/module-sdk";
-import { FileGrantStore } from "../src/services/grant-store.js";
+import { PostgresGrantStore } from "../src/services/grant-store.js";
+import { createPrismaClient } from "../src/db/client.js";
+import { createMigratedDatabase, type MigratedDatabase } from "./postgres.js";
 
 function sampleGrant(
   authorKeys: ReturnType<typeof generateKeyPair>,
@@ -28,18 +27,18 @@ function sampleGrant(
   };
 }
 
-describe("FileGrantStore", () => {
-  let dataDir: string;
-  let store: FileGrantStore;
+describe("PostgresGrantStore", () => {
+  let db: MigratedDatabase;
+  let store: PostgresGrantStore;
   const authorKeys = generateKeyPair();
 
-  beforeEach(async () => {
-    dataDir = await mkdtemp(path.join(tmpdir(), "email-grants-"));
-    store = new FileGrantStore(dataDir);
+  beforeAll(async () => {
+    db = await createMigratedDatabase();
+    store = new PostgresGrantStore(db.prisma);
   });
 
-  afterEach(async () => {
-    await rm(dataDir, { recursive: true, force: true });
+  afterAll(async () => {
+    await db.prisma.$disconnect();
   });
 
   it("save then find returns the same grant", async () => {
@@ -54,14 +53,6 @@ describe("FileGrantStore", () => {
     });
 
     expect(found).toEqual(grant);
-  });
-
-  it("writes pretty-printed JSON to grants/<grant_id>.json", async () => {
-    const grant = sampleGrant(authorKeys, { grant_id: "g-file-001" });
-    await store.save(grant);
-
-    const raw = await readFile(path.join(dataDir, "g-file-001.json"), "utf8");
-    expect(raw).toBe(`${JSON.stringify(grant, null, 2)}\n`);
   });
 
   it("find returns null when no matching grant exists", async () => {
@@ -79,12 +70,12 @@ describe("FileGrantStore", () => {
     await store.save(sampleGrant(authorKeys, { grant_id: "g-b", subject: "huglo:user:bob" }));
 
     const aliceGrants = await store.list({ subject: "huglo:user:alice" });
-    expect(aliceGrants).toHaveLength(1);
-    expect(aliceGrants[0]?.grant.grant_id).toBe("g-a");
+    expect(aliceGrants.some((g) => g.grant.grant_id === "g-a")).toBe(true);
+    expect(aliceGrants.every((g) => g.grant.subject === "huglo:user:alice")).toBe(true);
   });
 
-  it("delete removes the grant file", async () => {
-    const grant = sampleGrant(authorKeys, { grant_id: "g-del-001" });
+  it("delete removes the grant", async () => {
+    const grant = sampleGrant(authorKeys, { grant_id: "g-del-001", subject: "huglo:user:del" });
     await store.save(grant);
     await store.delete("g-del-001");
 
@@ -97,12 +88,60 @@ describe("FileGrantStore", () => {
     expect(found).toBeNull();
   });
 
-  it("clear removes all grant files", async () => {
-    await store.save(sampleGrant(authorKeys, { grant_id: "g-1" }));
-    await store.save(sampleGrant(authorKeys, { grant_id: "g-2" }));
-    await store.clear();
+  it("two Prisma clients on the same database share grant rows", async () => {
+    const replicaPrisma = createPrismaClient(db.url);
+    const replica = new PostgresGrantStore(replicaPrisma);
+    try {
+      const grant = sampleGrant(authorKeys, {
+        grant_id: "g-replica-001",
+        subject: "huglo:user:replica",
+      });
+      await store.save(grant);
+      const found = await replica.find({
+        subject: grant.grant.subject,
+        holder: grant.grant.holder,
+        scope: grant.grant.scope,
+        requester: grant.grant.requester,
+      });
+      expect(found).toEqual(grant);
+    } finally {
+      await replicaPrisma.$disconnect();
+    }
+  });
 
-    const all = await store.list();
-    expect(all).toHaveLength(0);
+  it("serializes concurrent tuple locks across two clients", async () => {
+    const replicaPrisma = createPrismaClient(db.url);
+    const replica = new PostgresGrantStore(replicaPrisma);
+    const key = {
+      subject: "huglo:user:lock",
+      holder: "email-sender",
+      scope: "email:send",
+      requester: "requester",
+    };
+    const grant = sampleGrant(authorKeys, { grant_id: "g-lock-001", subject: key.subject });
+    await store.save(grant);
+
+    const order: string[] = [];
+    try {
+      const first = store.withTupleLock(key, async (lockedStore) => {
+        order.push("first-start");
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        const current = await lockedStore.find(key);
+        order.push("first-end");
+        return current?.grant.grant_id;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const second = replica.withTupleLock(key, async (lockedStore) => {
+        order.push("second-start");
+        const current = await lockedStore.find(key);
+        order.push("second-end");
+        return current?.grant.grant_id;
+      });
+
+      expect(await Promise.all([first, second])).toEqual(["g-lock-001", "g-lock-001"]);
+      expect(order).toEqual(["first-start", "first-end", "second-start", "second-end"]);
+    } finally {
+      await replicaPrisma.$disconnect();
+    }
   });
 });

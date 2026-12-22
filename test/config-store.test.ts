@@ -1,9 +1,7 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtemp, rm, readFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { FileConfigStore } from "../src/services/config-store.js";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { InstanceConfig } from "@huglo/module-sdk";
+import { PostgresConfigStore } from "../src/services/config-store.js";
+import { createMigratedDatabase, type MigratedDatabase } from "./postgres.js";
 
 function sampleConfig(overrides: Partial<InstanceConfig> = {}): InstanceConfig {
   return {
@@ -22,17 +20,17 @@ function sampleConfig(overrides: Partial<InstanceConfig> = {}): InstanceConfig {
   };
 }
 
-describe("FileConfigStore", () => {
-  let dataDir: string;
-  let store: FileConfigStore;
+describe("PostgresConfigStore", () => {
+  let db: MigratedDatabase;
+  let store: PostgresConfigStore;
 
-  beforeEach(async () => {
-    dataDir = await mkdtemp(path.join(tmpdir(), "email-config-"));
-    store = new FileConfigStore(dataDir);
+  beforeAll(async () => {
+    db = await createMigratedDatabase();
+    store = new PostgresConfigStore(db.prisma);
   });
 
-  afterEach(async () => {
-    await rm(dataDir, { recursive: true, force: true });
+  afterAll(async () => {
+    await db.prisma.$disconnect();
   });
 
   it("set then get round-trips an identical config", async () => {
@@ -43,15 +41,7 @@ describe("FileConfigStore", () => {
     expect(loaded).toEqual(config);
   });
 
-  it("writes pretty-printed JSON to config/<instanceId>.json", async () => {
-    const config = sampleConfig({ instanceId: "inst-file-001" });
-    await store.set(config);
-
-    const raw = await readFile(path.join(dataDir, "inst-file-001.json"), "utf8");
-    expect(raw).toBe(`${JSON.stringify(config, null, 2)}\n`);
-  });
-
-  it("get returns null when the config file does not exist", async () => {
+  it("get returns null when the config does not exist", async () => {
     const loaded = await store.get("inst-missing");
     expect(loaded).toBeNull();
   });
@@ -61,11 +51,11 @@ describe("FileConfigStore", () => {
     await store.set(sampleConfig({ instanceId: "inst-b", subject: "huglo:user:bob" }));
 
     const aliceConfigs = await store.listBySubject("huglo:user:alice");
-    expect(aliceConfigs).toHaveLength(1);
-    expect(aliceConfigs[0]?.instanceId).toBe("inst-a");
+    expect(aliceConfigs.map((c) => c.instanceId)).toContain("inst-a");
+    expect(aliceConfigs.every((c) => c.subject === "huglo:user:alice")).toBe(true);
   });
 
-  it("delete removes the config file", async () => {
+  it("delete removes the config", async () => {
     const config = sampleConfig({ instanceId: "inst-del-001" });
     await store.set(config);
     await store.delete("inst-del-001");
@@ -74,12 +64,10 @@ describe("FileConfigStore", () => {
     expect(loaded).toBeNull();
   });
 
-  it("clear removes all config files", async () => {
-    await store.set(sampleConfig({ instanceId: "inst-1" }));
-    await store.set(sampleConfig({ instanceId: "inst-2" }));
-    await store.clear();
-
-    const aliceConfigs = await store.listBySubject("huglo:user:alice");
-    expect(aliceConfigs).toHaveLength(0);
+  it("a second store on the same database reads writes from the first", async () => {
+    const replica = new PostgresConfigStore(db.prisma);
+    const config = sampleConfig({ instanceId: "inst-replica-001" });
+    await store.set(config);
+    expect(await replica.get("inst-replica-001")).toEqual(config);
   });
 });

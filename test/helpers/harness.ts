@@ -13,9 +13,10 @@ import {
   EmailInputSchema,
   EmailResultSchema,
 } from "../../src/lib/schemas.js";
-import { configStore } from "../../src/services/config-store.js";
+import { PostgresConfigStore } from "../../src/services/config-store.js";
 import { sendEmail } from "../../src/scopes/email.send.js";
 import type { SmtpConfig } from "../../src/lib/schemas.js";
+import { createMigratedDatabase, type MigratedDatabase } from "../postgres.js";
 
 export const TEST_SUBJECT = "huglo:user:test-user";
 export const OAUTH_CLIENT_SECRET = "test-oauth-secret";
@@ -35,11 +36,12 @@ export interface TestHarness {
   endpoint: string;
   directory: InMemoryDirectoryClient;
   grantStore: InMemoryGrantStore;
+  configStore: PostgresConfigStore;
   emailModule: Module;
   requesterModule: Module;
   authorKeys: ReturnType<typeof generateKeyPair>;
   buildGrant: (overrides?: Partial<SignedGrant["grant"]>) => SignedGrant;
-  cleanup: () => void;
+  cleanup: () => Promise<void>;
 }
 
 export async function createTestHarness(): Promise<TestHarness> {
@@ -51,6 +53,8 @@ export async function createTestHarness(): Promise<TestHarness> {
   const oauthClient = new InMemoryHugloOAuthClient({
     defaultSubject: TEST_SUBJECT,
   });
+  const db: MigratedDatabase = await createMigratedDatabase();
+  const configStore = new PostgresConfigStore(db.prisma);
 
   const port = 9500 + Math.floor(Math.random() * 1000);
   const requesterPort = port + 1;
@@ -110,7 +114,7 @@ export async function createTestHarness(): Promise<TestHarness> {
     requesterKeys.publicKey,
     requesterKeys.publicKeyBase64,
   );
-  directory.registerUser("test-user", authorKeys.publicKey);
+  directory.registerUser(TEST_SUBJECT, authorKeys.publicKey);
 
   function buildGrant(overrides: Partial<SignedGrant["grant"]> = {}): SignedGrant {
     const grant = {
@@ -139,13 +143,15 @@ export async function createTestHarness(): Promise<TestHarness> {
     endpoint,
     directory,
     grantStore,
+    configStore,
     emailModule,
     requesterModule,
     authorKeys,
     buildGrant,
-    cleanup: () => {
+    cleanup: async () => {
       emailModule.close();
       requesterModule.close();
+      await db.prisma.$disconnect();
     },
   };
 }
