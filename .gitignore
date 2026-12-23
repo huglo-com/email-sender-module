@@ -4,6 +4,7 @@ data/
 .env*
 !.env*.example
 *.pem
+!k8s/sealed-secrets-public.pem
 coverage/
 .scannerwork/
 src/generated/

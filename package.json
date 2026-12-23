@@ -14,6 +14,10 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "k8s:example": "node scripts/k8s-materialize.mjs example",
+    "k8s:seal": "node scripts/k8s-materialize.mjs seal",
+    "k8s:seal:staging": "node scripts/k8s-materialize.mjs seal staging",
+    "k8s:seal:production": "node scripts/k8s-materialize.mjs seal production",
     "sonar": "dotenv -- sonar",
     "sonar:ci": "npm run test:coverage && npm run sonar"
   },

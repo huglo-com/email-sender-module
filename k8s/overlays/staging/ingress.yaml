@@ -1,0 +1,17 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: email-sender
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: email-sender-staging.foaf.sk
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: email-sender
+                port:
+                  name: http
