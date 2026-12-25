@@ -1,0 +1,28 @@
+# Backup store. Checksum env: S3-compatible stores and current boto3 data-integrity headers.
+# https://cloudnative-pg.github.io/plugin-barman-cloud/docs/object_stores/
+# (plugin v0.15.1, "S3-Compatible Storage Providers"; issue cloudnative-pg/plugin-barman-cloud#393)
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: email-sender-db-backup
+spec:
+  retentionPolicy: "30d"
+  instanceSidecarConfiguration:
+    env:
+      - name: AWS_REQUEST_CHECKSUM_CALCULATION
+        value: when_required
+      - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+        value: when_required
+  configuration:
+    destinationPath: s3://huglo/postgres/production/email-sender-db
+    endpointURL: https://nbg1.your-objectstorage.com
+    s3Credentials:
+      accessKeyId:
+        name: pg-backup-s3
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: pg-backup-s3
+        key: ACCESS_SECRET_KEY
+      region:
+        name: pg-backup-s3
+        key: REGION

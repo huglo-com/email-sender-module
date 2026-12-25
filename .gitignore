@@ -1,7 +1,10 @@
 node_modules/
 dist/
-*.pem
-.env
-coverage/
 data/
+.env*
+!.env*.example
+*.pem
+!k8s/sealed-secrets-public.pem
+coverage/
 .scannerwork/
+src/generated/

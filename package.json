@@ -14,17 +14,26 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "k8s:example": "node scripts/k8s-materialize.mjs example",
+    "k8s:seal": "node scripts/k8s-materialize.mjs seal",
+    "k8s:seal:staging": "node scripts/k8s-materialize.mjs seal staging",
+    "k8s:seal:production": "node scripts/k8s-materialize.mjs seal production",
     "sonar": "dotenv -- sonar",
     "sonar:ci": "npm run test:coverage && npm run sonar"
   },
   "dependencies": {
-    "@huglo/module-sdk": "^1.2.0",
+    "@huglo/module-sdk": "^1.6.0",
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
     "dotenv": "^17.4.2",
     "nodemailer": "^8.0.10",
+    "pg": "^8.23.1",
+    "prisma": "^7.10.1",
     "zod": "^4.4.3"
   },
   "devDependencies": {
     "@sonar/scan": "^4.3.6",
+    "@testcontainers/postgresql": "^12.2.3",
     "@types/node": "^25.9.1",
     "@types/nodemailer": "^8.0.0",
     "@vitest/coverage-v8": "^4.1.8",

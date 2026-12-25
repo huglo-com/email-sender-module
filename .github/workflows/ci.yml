@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
 
 jobs:
   test:
@@ -15,9 +14,13 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - run: npm ci
+      # prisma generate loads prisma.config.ts, which requires DATABASE_URL. It does not connect.
+      - run: npx prisma generate
+        env:
+          DATABASE_URL: postgresql://prisma:prisma@127.0.0.1:5432/prisma
       - run: npm test
       - run: npm run build

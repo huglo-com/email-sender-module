@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: email-sender-config
+data:
+  MODULE_ENDPOINT: https://email-sender-staging.foaf.sk
+  HUGLO_OAUTH_REDIRECT_URI: https://email-sender-staging.foaf.sk/config/callback
